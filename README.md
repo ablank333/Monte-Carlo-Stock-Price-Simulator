@@ -5,7 +5,7 @@ A full-stack Java web app that simulates a stock's future price using real histo
 Link: https://monte-carlo-stock-price-simulator.onrender.com/
 
 Type in a ticker, and the app:
-1. Pulls real historical daily closing prices from the Alpha Vantage API
+1. Pulls real historical daily closing prices from Yahoo Finance, with Alpha Vantage as an optional fallback
 2. Calculates the stock's annualized expected return (μ) and volatility (σ) from that data, using log returns
 3. Runs 10,000 simulations of the stock's price one year forward using Geometric Brownian Motion (GBM)
 4. Returns key statistics — mean, median, 5th/95th percentile, probability of gain, and 95% Value at Risk
@@ -15,7 +15,7 @@ Type in a ticker, and the app:
 
 - **Backend:** Java, Javalin 6.3.0 (web framework), Gson 2.11.0 (JSON parsing), Jackson-databind 2.17.2 (required by Javalin's ctx.json())
 - **Frontend:** Plain HTML/CSS/JavaScript, Chart.js (via CDN)
-- **Data source:** Alpha Vantage API (free tier)
+- **Data sources** — Yahoo Finance historical chart data and optional Alpha Vantage daily prices
 
 ## How It Works
 
@@ -27,33 +27,13 @@ where $Z$ is a random draw from a standard normal distribution, $\mu$ is the ann
 
 ## Running Locally
 
-### Prerequisites
-- Java (JDK 17+ recommended)
-- IntelliJ IDEA (or any Java IDE / manual javac/java setup)
-- A free Alpha Vantage API key (https://www.alphavantage.co/support/#api-key)
+Install JDK 17 or later and Maven. From the repository directory, run
 
-### Setup
+```sh
+mvn package
+java -jar target/monte-carlo-simulator-1.0.jar
+```
 
-1. Clone the repo:
-   git clone https://github.com/ablank333/Monte-Carlo-Stock-Price-Simulator.git
-   cd Monte-Carlo-Stock-Price-Simulator
+Open http://localhost:8080 and try a ticker such as AAPL.
 
-2. Add the required dependencies (if not already resolved via your build tool):
-   - io.javalin:javalin:6.3.0
-   - com.google.code.gson:gson:2.11.0
-   - com.fasterxml.jackson.core:jackson-databind:2.17.2
-
-3. Set your Alpha Vantage API key as an environment variable named ALPHA_VANTAGE_API_KEY.
-   - In IntelliJ: Run -> Edit Configurations -> add ALPHA_VANTAGE_API_KEY under Environment Variables
-   - In a terminal: export ALPHA_VANTAGE_API_KEY=your_key_here
-
-4. Run Server.java. The app starts on port 8080.
-
-5. Open your browser to:
-   http://localhost:8080
-
-6. Enter a stock ticker (e.g. AAPL) and click Simulate.
-
-### Notes on the free API tier
-
-Alpha Vantage's free tier is limited to 25 requests/day, 5/min, and caps historical lookback at 100 days (outputsize=compact). If you see a rate-limit-related error, wait and try again later - Alpha Vantage doesn't officially document the reset window, but it behaves like a rolling ~24 hour window.
+Yahoo Finance provides up to 100 recent daily closes without an API key through its chart endpoint. The endpoint is unofficial and may throttle or change. Set `ALPHA_VANTAGE_API_KEY` to enable fallback to Alpha Vantage's compact daily endpoint. That fallback is subject to the provider's free-tier limits.

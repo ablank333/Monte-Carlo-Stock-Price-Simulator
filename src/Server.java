@@ -1,3 +1,5 @@
+import java.util.Locale;
+
 import io.javalin.Javalin;
 
 public class Server {
@@ -20,8 +22,7 @@ public class Server {
           }
           try {
             HistoricalDataLoader loader = new HistoricalDataLoader(ticker);
-            String json = loader.fetchJson();
-            double[] prices = loader.extractClosingPrices(json);
+            double[] prices = loader.fetchClosingPrices();
 
             double initialPrice = prices[prices.length - 1];
             double expectedReturn = loader.getAnnualizedReturn(prices);
@@ -33,7 +34,7 @@ public class Server {
             Statistics stats = new Statistics(results, initialPrice);
 
             SimulationResponse response = new SimulationResponse();
-            response.ticker = ticker;
+            response.ticker = ticker.strip().toUpperCase(Locale.ROOT);
             response.initialPrice = initialPrice;
             response.expectedReturn = expectedReturn;
             response.volatility = volatility;
@@ -46,10 +47,16 @@ public class Server {
             response.allResults = results;
 
             ctx.json(response);
+          } catch (HistoricalDataLoader.DataException e) {
+            ctx.status(e.status).json(new ErrorResponse(e.getMessage()));
+          } catch (IllegalArgumentException e) {
+            ctx.status(400).json(new ErrorResponse("Please enter a valid ticker, such as AAPL or BRK-B."));
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            ctx.status(503).json(new ErrorResponse("The request was interrupted. Please try again."));
           } catch (Exception e) {
             e.printStackTrace();
-            ctx.status(500);
-            ctx.json(new ErrorResponse(e.getMessage()));
+            ctx.status(500).json(new ErrorResponse("The simulation could not be completed."));
           }
         });
     }

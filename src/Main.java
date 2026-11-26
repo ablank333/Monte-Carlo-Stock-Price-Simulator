@@ -13,8 +13,7 @@ public class Main {
 
         // fetch and analyze historical data of past 100 trading days
         HistoricalDataLoader loader = new HistoricalDataLoader(ticker);
-        String json = loader.fetchJson();
-        double[] prices = loader.extractClosingPrices(json);
+        double[] prices = loader.fetchClosingPrices();
 
         // calculates starting price, expected return, volatility
         double initialPrice = prices[prices.length-1];

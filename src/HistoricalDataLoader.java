@@ -1,74 +1,112 @@
-import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import com.google.gson.JsonObject;
 
+import java.io.IOException;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.util.TreeMap;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Locale;
 
 public class HistoricalDataLoader {
 
     private static final int TRADING_DAYS_PER_YEAR = 252;
 
-    // API key read from environment variable
+    private static final int HISTORY_LENGTH = 100;
     private static final String API_KEY = System.getenv("ALPHA_VANTAGE_API_KEY");
+    private static final HttpClient CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(4))
+            .build();
 
-    private final String ticker; // stores stock symbol
+    private final String ticker;
 
-    // stores the ticker that the data loader will fetch data for
-    public HistoricalDataLoader(String ticker){
-        this.ticker = ticker;
+    public HistoricalDataLoader(String ticker) {
+        this.ticker = ticker.strip().toUpperCase(Locale.ROOT);
+        if (!this.ticker.matches("[A-Z0-9^][A-Z0-9.=_^-]{0,23}")) {
+            throw new IllegalArgumentException("Please enter a valid ticker, such as AAPL or BRK-B.");
+        }
     }
 
-    // makes HTTP GET request to Alpha Vantage - returns raw JSON response
-    // data consists of last 100 trading days of data
-    public String fetchJson() throws Exception{
-        String url = "https://www.alphavantage.co/query?function=TIME_SERIES_DAILY"
-                + "&symbol=" + ticker
-                + "&apikey=" + API_KEY;
+    public double[] fetchClosingPrices() throws InterruptedException {
+        boolean tickerNotFound = false;
+        String symbol = encode(ticker.replaceFirst("^([A-Z]+)\\.([AB])$", "$1-$2"));
+        try {
+            HttpResponse<String> response = fetch("https://query1.finance.yahoo.com/v8/finance/chart/"
+                    + symbol + "?range=6mo&interval=1d");
+            tickerNotFound = response.statusCode() == 404;
+            if (response.statusCode() == 200) {
+                JsonObject chart = JsonParser.parseString(response.body()).getAsJsonObject()
+                        .getAsJsonObject("chart");
+                JsonArray closes = chart.getAsJsonArray("result").get(0).getAsJsonObject()
+                        .getAsJsonObject("indicators").getAsJsonArray("quote").get(0)
+                        .getAsJsonObject().getAsJsonArray("close");
+                double[] prices = closes.asList().stream().filter(value -> !value.isJsonNull())
+                        .mapToDouble(JsonElement::getAsDouble).toArray();
+                return recentPrices(prices);
+            }
+        } catch (IOException | JsonParseException | IllegalStateException
+                 | IndexOutOfBoundsException | NullPointerException | IllegalArgumentException e) {
+            // Try the configured fallback if the primary feed is unavailable.
+        }
 
-        // creates tool used to send HTTP requests
-        HttpClient client = HttpClient.newHttpClient();
+        if (API_KEY != null && !API_KEY.isBlank()) {
+            try {
+                HttpResponse<String> response = fetch("https://www.alphavantage.co/query?function=TIME_SERIES_DAILY"
+                        + "&outputsize=compact&symbol=" + encode(ticker) + "&apikey=" + encode(API_KEY));
+                if (response.statusCode() == 200) {
+                    JsonObject root = JsonParser.parseString(response.body()).getAsJsonObject();
+                    JsonObject series = root.getAsJsonObject("Time Series (Daily)");
+                    if (series != null) {
+                        double[] prices = series.keySet().stream().sorted()
+                                .mapToDouble(date -> series.getAsJsonObject(date).get("4. close").getAsDouble())
+                                .toArray();
+                        return recentPrices(prices);
+                    }
+                }
+            } catch (IOException | JsonParseException | IllegalStateException
+                     | NullPointerException | IllegalArgumentException e) {
+                // Return a user-facing error without exposing provider details or credentials.
+            }
+        }
 
-        // packages URL into a request object that is ready to send
-        HttpRequest request = HttpRequest.newBuilder().uri(URI.create(url)).build();
-
-        // sends request and waits for server's response
-        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-
-        // returns the raw JSON text
-        return response.body();
+        if (tickerNotFound) {
+            throw new DataException(404, "No daily price history found for " + ticker + ". Check the ticker and try again.");
+        }
+        throw new DataException(503, "Historical price data is temporarily unavailable. Please try again shortly.");
     }
 
-    // parses raw JSON - returns closing prices ordered from oldest to newest
-    public double[] extractClosingPrices(String json){
-        Gson gson = new Gson();
-        JsonObject root = gson.fromJson(json, JsonObject.class);
+    private static String encode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
 
-        JsonObject timeSeries = root.getAsJsonObject("Time Series (Daily)");
+    private static HttpResponse<String> fetch(String url) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(8))
+                .header("User-Agent", "Mozilla/5.0")
+                .build();
+        return CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+    }
 
-        if (timeSeries == null) {
-            System.out.println("Alpha Vantage raw response: " + json);
-            throw new RuntimeException("No data found for this ticker. It may be invalid, or the API rate limit may have been reached.");
+    private static double[] recentPrices(double[] prices) {
+        if (prices.length < 3 || java.util.Arrays.stream(prices).anyMatch(price -> !Double.isFinite(price) || price <= 0)) {
+            throw new IllegalArgumentException("Insufficient valid closing prices.");
         }
-        // TreeMap keeps entries sorted by key (date) automatically
-        TreeMap<String, Double> sortedPrices = new TreeMap<>();
+        return java.util.Arrays.copyOfRange(prices, Math.max(0, prices.length - HISTORY_LENGTH), prices.length);
+    }
 
-        for (String date : timeSeries.keySet()){
-            JsonObject dayData = timeSeries.getAsJsonObject(date);
-            double close = dayData.get("4. close").getAsDouble();
-            sortedPrices.put(date, close);
-        }
+    public static class DataException extends RuntimeException {
+        public final int status;
 
-        // convert sorted values into a double[] array
-        double[] prices = new double[sortedPrices.size()];
-        int i = 0;
-        for (double price : sortedPrices.values()){
-            prices[i] = price;
-            i++;
+        public DataException(int status, String message) {
+            super(message);
+            this.status = status;
         }
-        return prices;
     }
 
     // converts daily closing prices into daily log returns
