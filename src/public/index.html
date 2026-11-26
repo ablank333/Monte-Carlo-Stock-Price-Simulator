@@ -2,11 +2,12 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Monte Carlo Stock Simulator</title>
     <style>
         body{
             font-family: -apple-system, sans-serif;
-            max-width: 600px;
+            max-width: 800px;
             margin: 40px auto;
             padding: 0 20px;
             color: #1a1a1a;
@@ -21,6 +22,7 @@
         }
         input {
             flex: 1;
+            min-width: 0;
             padding: 10px;
             font-size: 16px;
             border: 1px solid #ccc;
@@ -35,6 +37,10 @@
             border-radius: 6px;
             cursor: pointer;
         }
+        button:disabled {
+            opacity: 0.65;
+            cursor: wait;
+        }
         #results {
             margin-top: 20px;
         }
@@ -44,8 +50,47 @@
             padding: 6px 0;
             border-bottom: 1px solid #eee;
         }
-        canvas {
-            margin-top: 30px;
+        .distribution {
+            margin: 24px 0 0;
+            padding: clamp(14px, 4vw, 28px);
+            border: 1px solid #dbe4ee;
+            border-radius: 16px;
+            background: #f8fafc;
+        }
+        .distribution h2 {
+            margin: 0 0 6px;
+            color: #12263a;
+            font-size: 1.2rem;
+        }
+        .distribution p, .chart-key {
+            margin: 0;
+            color: #40556b;
+            font-size: .875rem;
+        }
+        .chart-key {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px 20px;
+            padding: 0;
+            margin: 16px 0 12px;
+            list-style: none;
+        }
+        .chart-key li::before {
+            content: "";
+            display: inline-block;
+            width: 16px;
+            margin: 0 6px 3px 0;
+            border-top: 3px solid #006c67;
+        }
+        .chart-key .current::before {
+            border-top: 2px dashed #9a481b;
+        }
+        .chart-key .median::before {
+            border-top: 2px solid #193b80;
+        }
+        .plot {
+            position: relative;
+            height: clamp(260px, 48vw, 360px);
         }
     </style>
 </head>
@@ -60,21 +105,35 @@
 
     <div id="results"></div>
 
-    <canvas id="histogram" width="560" height="300"></canvas>
+    <figure class="distribution" id="distribution" hidden>
+        <figcaption>
+            <h2 id="chartTitle"></h2>
+            <p id="chartSummary"></p>
+        </figcaption>
+        <ul class="chart-key">
+            <li>Middle 90% of outcomes</li>
+            <li class="current">Starting price</li>
+            <li class="median">Median outcome</li>
+        </ul>
+        <div class="plot">
+            <canvas id="histogram" role="img" aria-labelledby="chartTitle" aria-describedby="chartSummary"></canvas>
+        </div>
+    </figure>
 
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"></script>
 
     <script>
         document.getElementById("submitButton").addEventListener("click", function() {
 
-            const ticker = document.getElementById("tickerInput").value;
+            const ticker = document.getElementById("tickerInput").value.trim();
+            document.getElementById("distribution").hidden = true;
 
             if (!ticker) {
                 document.getElementById("results").innerHTML = `<p style="color: red;">Please enter a ticker.</p>`;
                 return;
             }
 
-            // show loading state
+            this.disabled = true;
             document.getElementById("results").innerHTML = '<p>Simulating...</p>';
 
             fetch(`/simulate?ticker=${encodeURIComponent(ticker)}`)
@@ -101,69 +160,119 @@
                         <div class="stat-row"><span>95% VaR</span><span>$${data.valueAtRisk.toFixed(2)}</span></div>
                     `;
 
-                    drawHistogram(data.allResults);
+                    drawHistogram(data);
                 })
                 .catch(error => {
                     const message = document.createElement("p");
                     message.style.color = "red";
                     message.textContent = error.message;
                     document.getElementById("results").replaceChildren(message);
-                });
+                })
+                .finally(() => { this.disabled = false; });
         });
 
-        // keeps track of the existing chart
         let currentChart = null;
+        const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+        const counts = new Intl.NumberFormat("en-US");
 
-        function drawHistogram(results) {
-            // build simple bins for the histogram
-            const binCount = 30;
-            const min = Math.min(...results);
-            const max = Math.max(...results);
-            const binSize = (max - min) / binCount;
+        function drawHistogram(data) {
+            const prices = data.allResults;
+            const min = Math.min(...prices);
+            const max = Math.max(...prices);
+            const binCount = min === max ? 1 : 32;
+            const binWidth = (max - min) / binCount || Math.max(min * 0.02, 0.01);
+            const firstEdge = min === max ? Math.max(0, min - binWidth / 2) : min;
+            const bins = Array.from({ length: binCount }, (_, i) => ({
+                x: firstEdge + (i + 0.5) * binWidth,
+                y: 0
+            }));
 
-            const bins = new Array(binCount).fill(0);
-            const labels = [];
-
-            for (let i = 0; i < binCount; i++) {
-                labels.push((min + i * binSize).toFixed(0));
+            for (const price of prices) {
+                const index = Math.min(binCount - 1, Math.floor((price - firstEdge) / binWidth));
+                bins[index].y++;
             }
 
-            for (const price of results) {
-                let binIndex = Math.floor((price - min) / binSize);
-                if (binIndex >= binCount) binIndex = binCount - 1;
-                bins[binIndex]++;
-            }
+            const low = data.fifthPercentile;
+            const high = data.ninetyFifthPercentile;
+            const markers = [
+                { price: data.initialPrice, color: "#9a481b", dash: [5, 4] },
+                { price: data.medianPrice, color: "#193b80", dash: [] }
+            ];
+            const priceMarkers = {
+                id: "priceMarkers",
+                afterDatasetsDraw(chart) {
+                    const { ctx, chartArea, scales } = chart;
+                    ctx.save();
+                    ctx.lineWidth = 2;
+                    for (const marker of markers) {
+                        const x = scales.x.getPixelForValue(marker.price);
+                        ctx.strokeStyle = marker.color;
+                        ctx.setLineDash(marker.dash);
+                        ctx.beginPath();
+                        ctx.moveTo(x, chartArea.top);
+                        ctx.lineTo(x, chartArea.bottom);
+                        ctx.stroke();
+                    }
+                    ctx.restore();
+                }
+            };
 
-            // destroy previous chart before drawing a new one
-            if (currentChart) {
-                currentChart.destroy();
-            }
+            if (currentChart) currentChart.destroy();
+
+            document.getElementById("chartTitle").textContent = `${data.ticker} · Simulated prices in one year`;
+            document.getElementById("chartSummary").textContent =
+                `${counts.format(prices.length)} runs · 5th–95th percentile ${dollars.format(low)}–${dollars.format(high)} · Starting price ${dollars.format(data.initialPrice)} · Median ${dollars.format(data.medianPrice)}`;
+            document.getElementById("distribution").hidden = false;
 
             currentChart = new Chart(document.getElementById("histogram"), {
                 type: "bar",
+                plugins: [priceMarkers],
                 data: {
-                    labels: labels,
                     datasets: [{
-                        label: "Simulated Outcomes",
                         data: bins,
-                        backgroundColor: "#1a1a1a"
+                        backgroundColor: bins.map(bin => bin.x >= low && bin.x <= high ? "#006c67" : "#a8c5d1"),
+                        borderRadius: 3,
+                        categoryPercentage: 1,
+                        barPercentage: 0.94,
+                        maxBarThickness: 44
                     }]
                 },
                 options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: false,
                     plugins: {
-                        legend: {
-                            display: false
+                        legend: { display: false },
+                        tooltip: {
+                            displayColors: false,
+                            callbacks: {
+                                title([item]) {
+                                    if (min === max) return dollars.format(min);
+                                    const start = firstEdge + item.dataIndex * binWidth;
+                                    return `${dollars.format(start)}–${dollars.format(start + binWidth)}`;
+                                },
+                                label(item) {
+                                    const count = item.parsed.y;
+                                    return `${counts.format(count)} outcomes · ${(100 * count / prices.length).toFixed(1)}%`;
+                                }
+                            }
                         }
                     },
                     scales: {
                         x: {
-                            title: { display: true, text: "Price ($)" },
+                            type: "linear",
+                            min: Math.max(0, Math.min(firstEdge, data.initialPrice) - binWidth * 0.25),
+                            max: Math.max(firstEdge + binCount * binWidth, data.initialPrice) + binWidth * 0.25,
+                            title: { display: true, text: "Simulated price (USD)", color: "#40556b" },
+                            ticks: { color: "#40556b", maxTicksLimit: 7, callback: value => dollars.format(value).replace(/\.00$/, "") },
                             grid: { display: false }
                         },
                         y: {
-                            title: { display: true, text: "Frequency" },
-                            grid: { display: false }
-                            }
+                            beginAtZero: true,
+                            title: { display: true, text: "Outcomes", color: "#40556b" },
+                            ticks: { color: "#40556b", precision: 0, maxTicksLimit: 6 },
+                            grid: { color: "#dbe4ee" }
+                        }
                     }
                 }
             });
